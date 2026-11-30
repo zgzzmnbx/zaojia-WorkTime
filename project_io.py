@@ -16,6 +16,7 @@ from xml.etree import ElementTree as ET
 from xml.dom import minidom
 from xml.parsers.expat import ExpatError
 from engine import analyze, convert, QUALIFICATION_LEVELS, VERSION
+from business import system_label, system_of
 
 FIELDS = [
     ('姓名', 'name'), ('所属单位', 'company'), ('工号', 'code'),
@@ -49,6 +50,7 @@ DATED_GRID_FIELDS = GRID_FIELDS[:9] + [
     ('证书有效开始（如 2025/4/4）', 'title_from'), ('证书有效结束（如 2026/4/4）', 'title_to'),
 ]
 DATED_GRID_HEADERS = [label for label, _ in DATED_GRID_FIELDS]
+SYSTEM_FIELD = ('所属系统', 'business_system')
 NEW_PERSON = '新增人员'
 DATE_KEYS = {'title_from','title_to','start','end','submitted_at','basis_from','basis_to'}
 NUMBER_KEYS = {'amount','price','basis_price'}
@@ -57,7 +59,7 @@ SHEET_NS = NS['s']
 REL_ID = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id'
 
 def person_choice(person):
-    return f"{person['name']} · {person.get('company','')} · {person['code']}"
+    return f"{person['name']} · {person.get('company','')} · {person['code']}".strip()
 
 def workbook_xml(package, name):
     content = package.read(name)
@@ -97,7 +99,7 @@ def refresh_template(encoded, state):
     except (BadZipFile, KeyError, ET.ParseError, ExpatError):
         raise ValueError('无法更新人员下拉，请选择系统下载的有效 .xlsx 模板')
 
-def selection_template(template, state, *, refresh=False):
+def selection_template(template, state, *, refresh=False, front_system=True):
     """Update the dropdown source without changing the entered claims."""
     out = io.BytesIO()
     ns = '{' + SHEET_NS + '}'
@@ -110,8 +112,11 @@ def selection_template(template, state, *, refresh=False):
         if roster == main:
             raise ValueError('人员工时与人员选项必须是不同工作表')
         main_xml = workbook_xml(source, main)
+        front_input = front_system_sheet(main_xml, workbook_strings(source))
+        if front_input: main_xml = move_system_column(main_xml, front=False)
         headers = list(workbook_headers(source, main_xml))
-        dated_grid = not refresh or DATED_GRID_HEADERS in headers
+        shared_strings = workbook_strings(source)
+        dated_grid = not refresh or any(h[:len(DATED_GRID_HEADERS)] == DATED_GRID_HEADERS for h in headers)
         grid = dated_grid or any(header in (GRID_HEADERS, GRID_REFERENCE_HEADERS) for header in headers)
         epoch = wb.find('s:workbookPr', NS)
         epoch = epoch is not None and epoch.get('date1904') in ('1', 'true')
@@ -125,6 +130,9 @@ def selection_template(template, state, *, refresh=False):
                 content = update_dropdown_xml(main_xml, formula_text)
                 if not refresh: content = grid_template_sheet(content)
                 elif dated_grid: content = refresh_certificate_formulas(content)
+                if dated_grid: content = system_template_column(content, state, refresh=refresh, shared=shared_strings)
+                if dated_grid and (front_input or (not refresh and front_system)):
+                    content = move_system_column(content, front=True)
             elif item.filename == 'xl/workbook.xml':
                 calculation = wb.find('s:calcPr', NS)
                 if calculation is None:
@@ -150,22 +158,109 @@ def selection_template(template, state, *, refresh=False):
                 notes = {
                     'A1': '人员工时录入模板',
                     'A2': '已有人员',
-                    'B2': '在 A 列下拉选人，B～G 自动显示人员资料，L、M 自动带出证书日期；长期有效时显示“无需填写”。只填 H～K 的本次申报。',
+                    'B2': '在 B 列下拉选人，C～H 自动显示人员资料，M、N 自动带出证书日期；长期有效时显示“无需填写”。只填 I～L 的本次申报。',
                     'A4': '日期及单位',
                     'B4': '按列标题的示例输入日期。申报单位可选工日、工时。姓名相同请按单位和工号核对。',
                     'A5': '新增人员',
-                    'B5': '长期有效时 F 可留空，表尾 L、M 自动显示“无需填写”。仅有固定期限时，F 选“固定时间段内有效”，再填高亮的 L、M 两列。',
+                    'B5': '长期有效时 G 可留空，表尾 M、N 自动显示“无需填写”。仅有固定期限时，G 选“固定时间段内有效”，再填高亮的 M、N 两列。',
                     'A6': '导入后继续编辑',
                     'B6': '导入后可在网页表内修改。若已手填新人资料，改选已有人员时请使用空白行，保留自动带出资料的公式。',
                     'B7': '每次点击“下载模板”，人员下拉名单都会读取当前台账。',
                     'B8': '在网页核对人员、日期和数量，填写操作人后点击“保存并核验”。如公共信息有遗漏，可补充后重新解析文件。',
+                    'A11': '所属系统',
+                    'B11': f'当前模板属于{system_label(state)}系统。第一列 A 列已预填所属系统；不同系统的人员和申报不得混导，请切换系统分别下载和导入。',
                 }
                 for cell in root.findall('s:sheetData/s:row/s:c', NS):
                     if cell.get('r') in notes:
                         cell.find('s:v', NS).text = notes[cell.get('r')]
+                data=root.find('s:sheetData',NS)
+                note_row=ET.SubElement(data,ns+'row',r='11')
+                for ref in ('A11','B11'):
+                    cell=ET.SubElement(note_row,ns+'c',r=ref,t='str',s='6')
+                    ET.SubElement(cell,ns+'v').text=notes[ref]
+                dimension=root.find('s:dimension',NS)
+                if dimension is not None: dimension.set('ref','A1:B11')
                 content = ET.tostring(root, encoding='utf-8', xml_declaration=True)
             target.writestr(item,content)
     return out.getvalue()
+
+def front_system_sheet(content, shared=()):
+    root=ET.fromstring(content)
+    cell=root.find('.//s:sheetData/s:row/s:c[@r="A1"]',NS)
+    return cell is not None and cell_value(cell,shared)=='所属系统'
+
+
+def move_system_column(content, *, front):
+    """Reorder the scope column and local references; roster-sheet lookups stay fixed."""
+    root=ET.fromstring(content)
+    mapping={chr(65+i):chr(66+i) for i in range(13)} if front else {chr(66+i):chr(65+i) for i in range(13)}
+    mapping['N' if front else 'A']='A' if front else 'N'
+    def cell_ref(value):
+        return re.sub(r'(\$?)([A-N])(\$?\d+)',lambda m:m[1]+mapping[m[2]]+m[3],value)
+    def ranges(value):
+        def one(part):
+            if ':' not in part: return cell_ref(part)
+            a,b=part.split(':')
+            ma=re.fullmatch(r'([A-N])(\d+)',a); mb=re.fullmatch(r'([A-N])(\d+)',b)
+            if not ma or not mb: return part
+            columns=[mapping[chr(i)] for i in range(ord(ma[1]),ord(mb[1])+1)]
+            return f'{min(columns)}{ma[2]}:{max(columns)}{mb[2]}'
+        return ' '.join(one(part) for part in value.split())
+    # Quoted literals and explicitly qualified roster references must not move.
+    tokens=re.compile(r'"(?:[^"]|"")*"|\'[^\']+\'!\$?[A-Z]+(?:\$?\d+)?(?::\$?[A-Z]+(?:\$?\d+)?)?|\$?[A-N]\$?\d+')
+    for element in root.iter():
+        tag=element.tag.rsplit('}',1)[-1]
+        if tag in ('f','formula','formula1','formula2') and element.text:
+            element.text=tokens.sub(lambda m:m[0] if m[0].startswith(('"',"'")) else cell_ref(m[0]),element.text)
+        for attr in ('r','sqref','ref','activeCell','topLeftCell'):
+            if attr in element.attrib and not (tag=='row' and attr=='r'):
+                element.set(attr,ranges(element.get(attr)))
+        if tag=='pane' and element.get('xSplit'):
+            split=int(float(element.get('xSplit')))
+            element.set('xSplit',str(split+1 if front else max(0,split-1)))
+    for row in root.findall('s:sheetData/s:row',NS):
+        cells=list(row)
+        row[:]=sorted(cells,key=lambda c:re.match('[A-Z]+',c.get('r','A'))[0])
+    columns=root.find('s:cols',NS)
+    if columns is not None:
+        for col in columns:
+            start=int(col.get('min')); end=int(col.get('max'))
+            if start==end and start<=14:
+                value=str(ord(mapping[chr(64+start)])-64)
+                col.set('min',value); col.set('max',value)
+        columns[:]=sorted(columns,key=lambda c:int(c.get('min')))
+    return ET.tostring(root,encoding='utf-8',xml_declaration=True)
+
+def system_template_column(content, state, *, refresh=False, shared=()):
+    """Append scope without shifting the established certificate/date formulas."""
+    root=ET.fromstring(content); ns='{'+SHEET_NS+'}'
+    rows=root.findall('s:sheetData/s:row',NS)
+    existing=rows[0].find('s:c[@r="N1"]',NS)
+    scoped=existing is not None and cell_value(existing,shared) == '所属系统'
+    if refresh and system_of(state)=='investment' and not scoped:
+        raise ValueError('旧模板未标明所属系统，请在投资审核系统重新下载模板')
+    label=system_label(state)
+    for row in rows:
+        number=row.get('r'); ref='N'+number
+        cell=row.find(f's:c[@r="{ref}"]',NS)
+        if refresh and scoped and number!='1':
+            value=cell_value(cell,shared) if cell is not None else ''
+            if value and value!=label:
+                raise ValueError(f'模板含有{value}记录，不能在{label}系统更新人员，请切换系统')
+        if cell is not None: row.remove(cell)
+        cell=ET.SubElement(row,ns+'c',r=ref,t='str',s='4' if number=='1' else '6')
+        ET.SubElement(cell,ns+'v').text='所属系统' if number=='1' else label
+    columns=root.find('s:cols',NS)
+    if not any(c.get('min')=='14' for c in columns):
+        ET.SubElement(columns,ns+'col',min='14',max='14',width='18',customWidth='1')
+    validations=root.find('s:dataValidations',NS)
+    for old in validations.findall('s:dataValidation[@sqref="N2:N2001"]',NS): validations.remove(old)
+    rule=ET.SubElement(validations,ns+'dataValidation',type='list',sqref='N2:N2001',allowBlank='0',showErrorMessage='1')
+    ET.SubElement(rule,ns+'formula1').text='"结算,投资审核"'
+    validations.set('count',str(len(validations)))
+    dimension=root.find('s:dimension',NS)
+    if dimension is not None: dimension.set('ref','A1:N2001')
+    return ET.tostring(root,encoding='utf-8',xml_declaration=True)
 
 def grid_template_sheet(content):
     root = ET.fromstring(content)
@@ -244,6 +339,12 @@ def certificate_date_formula(row, index):
             f'IFERROR(IF({value}=0,"",{value}),"")))')
 
 
+def is_certificate_date_formula(formula, row, index):
+    """Excel may remove optional quotes around the Chinese roster sheet name."""
+    expected=certificate_date_formula(row,index)
+    return formula in (certificate_date_hint(row),expected,expected.replace("'人员选项'!",'人员选项!'))
+
+
 def refresh_certificate_formulas(content):
     """Upgrade only known display formulas; preserve manually entered dates."""
     root = ET.fromstring(content)
@@ -253,7 +354,7 @@ def refresh_certificate_formulas(content):
         if not ref or int(ref[2]) < 2 or formula is None:
             continue
         index = 8 if ref[1] == 'L' else 9
-        if formula.text not in (certificate_date_hint(ref[2]), certificate_date_formula(ref[2], index)):
+        if not is_certificate_date_formula(formula.text,ref[2],index):
             continue
         formula.text = certificate_date_formula(ref[2], index)
         cell.attrib.pop('t', None)
@@ -392,13 +493,14 @@ def scoped_sections(state, revision, project_ids, person_id=None):
     if person_id and person_id not in {p['id'] for p in state['people']}: raise ValueError('人员不存在')
     selected=set(project_ids)
     header=[['专家工时核查明细（模拟规则）'],['台账修订',revision,'规则版本',VERSION],
+          ['所属系统',system_label(state)],
           ['导出时间（UTC）',datetime.now(timezone.utc).isoformat()],
           ['口径','按原始申报量筛查。常规范围不等于正式合理认定；金额差异不等于自动审减。'],
           ['导出项目','、'.join(projects[pid]['name'] for pid in project_ids)],
           ['申报明细'],
           ['人员','单位','工号','项目','项目编号','申报ID','投入开始','投入结束','申报数量','单位','折合工日',
            '参与状态','工期及实施期核查','申报单价','单价单位','申报金额（元）','依据单价','依据单位','按依据测算金额（元）',
-           '单价差异金额（元）','职称与计费核查','合同或计价依据']]
+           '单价差异金额（元）','职称与计费核查','合同或计价依据','工作内容','所属系统']]
     rows=[]; contexts=[]; person_notes=[]; participation=[]; claim_checks={}
     for r in analyze(state):
         if person_id and r['person']['id']!=person_id: continue
@@ -427,7 +529,7 @@ def scoped_sections(state, revision, project_ids, person_id=None):
                 e.get('start',''),e.get('end',''),e.get('amount'),e.get('unit'),convert(e.get('amount'),e.get('unit'),state['config']) if convert(e.get('amount'),e.get('unit'),state['config']) is not None else '折算依据待补',
                 '参与筛查' if active(e) else '撤回/退回/确认重复，不计入',schedule,e.get('price'),e.get('price_unit'),
                 claimed if claimed is not None else '待补或数量与单价单位不同',e.get('basis_price'),e.get('basis_unit'),
-                basis if basis is not None else '待补或数量与依据单位不同',delta,summary(True),e.get('basis_source','')])
+                basis if basis is not None else '待补或数量与依据单位不同',delta,summary(True),e.get('basis_source',''),e.get('work_content',''),system_label(state)])
         for w in r['windows']:
             if not ids.intersection(w['entry_ids']): continue
             contexts.append([p['name'],p['code'],w['start'],w['end'],w['demand'],w['c0'],w['c1'],w['c2'],w['label'],
@@ -465,7 +567,29 @@ def read_xlsx(encoded):
             has_hint_column = False
             grid = False
             dated_grid = False
-            for row in xml(target).findall('s:sheetData/s:row',NS):
+            system_col = None
+            main_xml=workbook_xml(z,target)
+            front_input=front_system_sheet(main_xml,shared)
+            if front_input: main_xml=move_system_column(main_xml,front=False)
+            main=ET.fromstring(main_xml)
+            shared_dates={}
+            for cell in main.findall('s:sheetData/s:row/s:c',NS):
+                formula=cell.find('s:f',NS)
+                if formula is None or formula.get('t')!='shared' or not formula.text:
+                    continue
+                identity=formula.get('si')
+                if identity is None: continue
+                ref=re.fullmatch(r'([LM])(\d+)',cell.get('r',''))
+                bounds=re.fullmatch(r'([LM])(\d+)(?::([LM])(\d+))?',formula.get('ref',cell.get('r','')))
+                valid=None
+                if ref and bounds and bounds[1]==ref[1] and (bounds[3] is None or bounds[3]==ref[1]):
+                    start,end=int(bounds[2]),int(bounds[4] or bounds[2])
+                    if start<=int(ref[2])<=end and is_certificate_date_formula(formula.text,int(ref[2]),8 if ref[1]=='L' else 9):
+                        valid=(12 if ref[1]=='L' else 13,start,end)
+                # Shared-formula followers are trusted only with one known master
+                # in the same date column and inside its declared range.
+                shared_dates[identity]=None if identity in shared_dates else valid
+            for row in main.findall('s:sheetData/s:row',NS):
                 rownum = int(row.get('r','0'))
                 cells={}
                 for c in row.findall('s:c',NS):
@@ -475,17 +599,17 @@ def read_xlsx(encoded):
                     for ch in m[1]: col=col*26+ord(ch)-64
                     # The generated hint is display-only. A formula or its
                     # cached value here must not turn an empty row into a claim.
-                    if col>len(FIELDS) or (has_hint_column and rownum>1 and col==9): continue
+                    if col>len(FIELDS)+1 or (has_hint_column and rownum>1 and col==9): continue
                     formula = c.find('s:f',NS)
                     if formula is not None:
                         # Ignore displayed roster results, including Excel's shared formulas.
                         # Identity and qualification are resolved again against the current ledger.
                         if grid and 2 <= col <= 7:
                             continue
+                        shared_date=shared_dates.get(formula.get('si')) if formula.get('t')=='shared' and not formula.text else None
                         if dated_grid and col in (12, 13) and (
-                            formula.text == certificate_date_hint(rownum) or
-                            formula.text == certificate_date_formula(rownum, col-4) or
-                            (formula.get('t') == 'shared' and not formula.text)
+                            is_certificate_date_formula(formula.text,rownum,col-4) or
+                            (shared_date and shared_date[0]==col and shared_date[1]<=rownum<=shared_date[2])
                         ):
                             continue
                         if not values:
@@ -502,9 +626,14 @@ def read_xlsx(encoded):
                     has_hint_column = [cells.get(i,'') for i in range(len(COMPACT_HINT_HEADERS))] == COMPACT_HINT_HEADERS
                     dated_grid = is_dated_grid(cells)
                     grid = dated_grid or [cells.get(i,'') for i in range(len(GRID_FIELDS))] in (GRID_HEADERS,GRID_REFERENCE_HEADERS)
-                if any(cells.values()): values.append((rownum,cells))
+                    system_col=next((i for i,value in cells.items() if value=='所属系统'),None)
+                if any(value for i,value in cells.items() if i!=system_col): values.append((rownum,cells))
                 if len(values)>2001: raise ValueError('一次最多导入2000条申报')
             epoch=bool(wb.find('s:workbookPr',NS) is not None and wb.find('s:workbookPr',NS).get('date1904') in ('1','true'))
+            if front_input:
+                values=[(number,{(0 if i==13 else i+1 if 0<=i<13 else i):
+                    ([(0 if j==13 else j+1,message,kind) for j,message,kind in value] if i==-1 else value)
+                    for i,value in cells.items()}) for number,cells in values]
             return values,epoch
     except (BadZipFile,KeyError,ET.ParseError,IndexError,TypeError):
         raise ValueError('无法读取Excel，请使用有效的.xlsx模板文件')
@@ -515,6 +644,11 @@ def is_dated_grid(cells):
 def import_preview(state, encoded, defaults=None):
     sheet,epoch=read_xlsx(encoded)
     if not sheet: raise ValueError('Excel 为空')
+    front_input=sheet[0][1].get(0)=='所属系统'
+    if front_input:
+        sheet=[(number,{(13 if i==0 else i-1 if i>0 else i):
+            ([(13 if j==0 else j-1,message,kind) for j,message,kind in value] if i==-1 else value)
+            for i,value in cells.items()}) for number,cells in sheet]
     expected=[label for label,_ in FIELDS]
     compact=[sheet[0][1].get(i,'') for i in range(len(COMPACT_FIELDS))]==[label for label,_ in COMPACT_FIELDS]
     compact = compact or [sheet[0][1].get(i,'') for i in range(len(COMPACT_HINT_HEADERS))] == COMPACT_HINT_HEADERS
@@ -523,9 +657,28 @@ def import_preview(state, encoded, defaults=None):
     if not (grid or compact) and [sheet[0][1].get(i,'') for i in range(len(FIELDS))]!=expected:
         raise ValueError('表头与模板不一致，请保留列名及顺序')
     layout = 'dated' if dated_grid else 'grid' if grid else 'compact' if compact else 'legacy'
+    if sheet[0][1].get(len(IMPORT_LAYOUTS[layout]))=='所属系统':
+        layout='system_'+layout
+    elif system_of(state)=='investment':
+        raise ValueError('Excel 未标明所属系统，请在投资审核系统下载新版模板填写')
+    if front_input:
+        if layout!='system_dated': raise ValueError('第一列所属系统模板的表头与新版模板不一致')
+        layout='system_front_dated'
+        sheet=[(number,{(0 if i==13 else i+1 if i>=0 else i):
+            ([(0 if j==13 else j+1,message,kind) for j,message,kind in value] if i==-1 else value)
+            for i,value in cells.items()}) for number,cells in sheet]
+    fields=IMPORT_LAYOUTS[layout]
+    scope_index=next((i for i,(_,key) in enumerate(fields) if key=='business_system'),None)
+    mismatches=sorted({cells.get(scope_index,'') for _,cells in sheet[1:]
+                       if scope_index is not None and cells.get(scope_index,'')!=system_label(state)})
+    if mismatches:
+        sources='、'.join((value if value.endswith('系统') else value+'系统') if value else '未填写' for value in mismatches)
+        raise ValueError(f'此模板标注为“{sources}”，当前页面为“{system_label(state)}系统”。请下载正确的模板并检查是否上传错误。')
     return validate_import_rows(state, sheet[1:], defaults, layout, epoch)
 
 IMPORT_LAYOUTS = {'dated': DATED_GRID_FIELDS, 'grid': GRID_FIELDS, 'compact': COMPACT_FIELDS, 'legacy': FIELDS}
+IMPORT_LAYOUTS.update({'system_'+key:[*fields,SYSTEM_FIELD] for key,fields in list(IMPORT_LAYOUTS.items())})
+IMPORT_LAYOUTS['system_front_dated']=[SYSTEM_FIELD,*DATED_GRID_FIELDS]
 
 def export_import_problems(template, state, payload):
     layout = payload.get('layout')
@@ -533,7 +686,7 @@ def export_import_problems(template, state, payload):
     if not isinstance(layout, str) or layout not in IMPORT_LAYOUTS or not isinstance(records, list) or not 1 <= len(records) <= 2000:
         raise ValueError('请选择有效的待修改行')
     fields = IMPORT_LAYOUTS[layout]
-    raw = selection_template(template, state)
+    raw = selection_template(template, state,front_system=layout=='system_front_dated')
     out = io.BytesIO()
     ns = '{' + SHEET_NS + '}'
     with ZipFile(io.BytesIO(raw)) as source, ZipFile(out, 'w', ZIP_DEFLATED) as target:
@@ -553,7 +706,7 @@ def export_import_problems(template, state, payload):
                                              t='inlineStr', s='4' if number == 1 else '6')
                         ET.SubElement(ET.SubElement(cell, ns+'is'), ns+'t').text = record.get(key, '')
                 for tag in ('dataValidations', 'conditionalFormatting'):
-                    if layout != 'dated':
+                    if layout not in ('dated','system_dated','system_front_dated'):
                         for element in root.findall('s:'+tag, NS):
                             root.remove(element)
                 content = ET.tostring(root, encoding='utf-8', xml_declaration=True)
@@ -561,6 +714,7 @@ def export_import_problems(template, state, payload):
     return out.getvalue()
 FIELD_LABELS = {key: label for label, key in FIELDS}
 FIELD_LABELS.update(person_choice='选择人员', validity='有效期')
+FIELD_LABELS.update(business_system='所属系统')
 FIELD_LABELS.update(start='投入开始', end='投入结束', title_from='证书有效开始', title_to='证书有效结束')
 
 class ImportRowIssue(ValueError):
@@ -580,12 +734,15 @@ def repair_import_row(state, payload):
 
 def validate_import_rows(state, sheet_rows, defaults, layout, epoch):
     fields = IMPORT_LAYOUTS[layout]
-    dated_grid = layout == 'dated'
-    grid = layout in ('dated', 'grid')
-    compact = layout == 'compact'
+    base_layout=layout.removeprefix('system_').removeprefix('front_')
+    dated_grid = base_layout == 'dated'
+    grid = base_layout in ('dated', 'grid')
+    compact = base_layout == 'compact'
+    if system_of(state)=='investment' and not layout.startswith('system_'):
+        raise ValueError('投资审核导入须使用含所属系统的新版模板')
     defaults=defaults or {}
     if not isinstance(defaults,dict): raise ValueError('公共信息格式错误')
-    allowed={key for _,key in FIELDS if key not in PERSON_KEYS}|{'company'}
+    allowed={key for _,key in FIELDS if key not in PERSON_KEYS}|{'company','work_content'}
     if any(key not in allowed for key in defaults): raise ValueError('不支持的公共字段')
     existing={(p.get('company',''),p['code']):p for p in state['people']}
     identities={}; rows=[]; errors=[]
@@ -595,6 +752,10 @@ def validate_import_rows(state, sheet_rows, defaults, layout, epoch):
             return dict(field=key, message=message)
         try:
             explicit={key:cells.get(i,'') for i,(_,key) in enumerate(fields)}
+            if layout.startswith('system_'):
+                field='business_system'
+                if explicit['business_system']!=system_label(state):
+                    raise ValueError(f'所属系统须为“{system_label(state)}”，当前行是“{explicit["business_system"] or "未填写"}”；请切换到对应系统分别导入')
             if dated_grid:
                 for key in ('title_from', 'title_to'):
                     if explicit[key] == DATE_NOT_REQUIRED:
@@ -637,7 +798,7 @@ def validate_import_rows(state, sheet_rows, defaults, layout, epoch):
                 data.update({k:chosen.get(k,'') for k in PERSON_KEYS})
                 inherited=[k for k in inherited if k not in PERSON_KEYS]
             elif grid:
-                raise ValueError('请在第一列选择已有人员或“新增人员”')
+                raise ValueError('请在“选择人员”列选择已有人员或“新增人员”')
             issues = []
             for k in sorted(DATE_KEYS):
                 if not data[k]: continue
@@ -679,7 +840,7 @@ def validate_import_rows(state, sheet_rows, defaults, layout, epoch):
             field = 'code'
             identity=(data['company'],data['code']); person=existing.get(identity)
             if grid and choice == NEW_PERSON and person:
-                raise ValueError('同单位工号已在库，请在第一列选择已有人员')
+                raise ValueError(f'同单位工号已在库：单位“{data["company"]}”的工号“{data["code"]}”已属于“{person["name"]}”，请在“选择人员”列选择已有人员')
             if not data['company'] and not person:
                 same_code=[p for p in state['people'] if p['code']==data['code']]
                 if same_code: raise ValueError('工号已存在，请使用人员下拉选择或补充所属单位')

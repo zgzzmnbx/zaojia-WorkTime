@@ -1,5 +1,5 @@
 import {unitLabel} from './units.js';
-import React, {useState} from 'react';
+import React, {useId, useState} from 'react';
 import {recordId} from './recordId.js';
 import {levels, newPersonProfile, personLabel} from './PersonQualifications.jsx';
 import {ProjectEntryGrid, workFields} from './ProjectEntryGrid.jsx';
@@ -27,9 +27,10 @@ async function encodeWorkbook(file){
   });
 }
 
-function Field({spec,value,onChange,required=false}){
+function Field({spec,value,onChange,required=false,issue}){
   const [key,label,type='text',options]=spec;
-  return <label className="field"><span>{label}{required?' *':''}</span>{type==='select'?<select className="select" value={value[key]??''} onChange={e=>onChange(key,e.target.value)} required={required}><option value="">请选择</option>{options.map(o=><option key={o}>{o}</option>)}</select>:type==='textarea'?<textarea className="textarea" rows={3} value={value[key]??''} onChange={e=>onChange(key,e.target.value)}/>:<input className="input" type={type} value={value[key]??''} required={required} min={type==='number'?0:undefined} step={type==='number'?'any':undefined} onChange={e=>onChange(key,type==='number'?(e.target.value===''?null:Number(e.target.value)):e.target.value)}/>}</label>;
+  const id=useId();
+  return <label className="field"><span id={id+'-label'}>{label}{required?' *':''}</span>{type==='select'?<select className="select" value={value[key]??''} onChange={e=>onChange(key,e.target.value)} required={required}><option value="">请选择</option>{options.map(o=><option key={o}>{o}</option>)}</select>:type==='textarea'?<textarea className="textarea" rows={3} value={value[key]??''} onChange={e=>onChange(key,e.target.value)}/>:<input className={issue?'input input-error':'input'} name={key} aria-labelledby={id+'-label'} aria-invalid={issue?true:undefined} aria-describedby={issue?id+'-error':undefined} type={type} value={value[key]??''} required={required} min={type==='number'?0:undefined} step={type==='number'?'any':undefined} onChange={e=>onChange(key,type==='number'?(e.target.value===''?null:Number(e.target.value)):e.target.value)}/>} {issue&&<small id={id+'-error'} className="error project-code-error" role="alert">{issue}</small>}</label>;
 }
 
 export function ProjectWizard({Modal,state,project,projectFields,actor,setActor,onSave,onClose,request,api}){
@@ -38,14 +39,20 @@ export function ProjectWizard({Modal,state,project,projectFields,actor,setActor,
   const [stashed]=useState(()=>{
     try{return JSON.parse(localStorage.getItem(storageKey)||'null');}catch{return null;}
   });
-  const [draft,setDraft]=useState(project||stashed?.project||{id:recordId()});
+  const [initialDraft]=useState(()=>structuredClone(project||{id:recordId(),expected_unit:'工日'}));
+  const [initialCommon]=useState(()=>({unit:'工时',price_unit:'工日',basis_unit:'工日',...project?.entry_defaults}));
+  const [draft,setDraft]=useState(initialDraft);
   const {dateIssue,validateDates}=useProjectDateFeedback(draft);
-  const changeProject=(key,value)=>setDraft(project=>({...project,[key]:value}));
+  const changeProject=(key,value)=>{setDraft(project=>({...project,[key]:value}));setError('');};
+  const duplicateProject=state.projects.find(p=>(!existing||p.id!==draft.id)&&draft.code?.trim()&&p.code.trim()===draft.code.trim());
+  const projectCodeIssue=duplicateProject?`项目编号“${draft.code.trim()}”已存在，对应项目“${duplicateProject.name}”。请修改编号；补录工时请使用该项目的“录入 / 导入”。`:null;
   const [step,setStep]=useState(existing?2:1),[addPeople,setAddPeople]=useState(existing);
-  const [common,setCommon]=useState({unit:'工时',price_unit:'工日',basis_unit:'工日',...project?.entry_defaults,...stashed?.common}),[importFile,setImportFile]=useState(null);
+  const [common,setCommon]=useState(initialCommon);
   const [rows,setRows]=useState(()=>[rowWithDefaults(common,true)]),[error,setError]=useState(''),[busy,setBusy]=useState(false),[ack,setAck]=useState(false);
   const [importMessage,setImportMessage]=useState('');
-  const [repairRows,setRepairRows]=useState(stashed?.rows||[]),[hasImported,setHasImported]=useState(!!stashed?.rows?.length);
+  const [repairRows,setRepairRows]=useState([]),[hasImported,setHasImported]=useState(false);
+  const [restored,setRestored]=useState(false),[confirmRestore,setConfirmRestore]=useState(false);
+  const hasCurrentInput=JSON.stringify(draft)!==JSON.stringify(initialDraft)||JSON.stringify(common)!==JSON.stringify(initialCommon)||rows.some(row=>!row.placeholder)||repairRows.length>0||addPeople!==existing;
   const [readingImages,setReadingImages]=useState(0);
   const updateRow=(key,section,field,value)=>{setAck(false);setRows(xs=>xs.map(r=>r.key===key?section?{...r,placeholder:false,[section]:{...r[section],[field]:value}}:{...r,placeholder:false,[field]:value}:r));};
   const updateProfile=(key,patch)=>{setAck(false);setRows(xs=>xs.map(r=>r.key===key?{...r,placeholder:false,person:{...r.person,...patch}}:r));};
@@ -79,7 +86,6 @@ export function ProjectWizard({Modal,state,project,projectFields,actor,setActor,
     if(!file)return;
     setError('');
     setImportMessage('');
-    setImportFile(file);
     setBusy(true);
     try{
       const encoded=await encodeWorkbook(file);
@@ -96,19 +102,30 @@ export function ProjectWizard({Modal,state,project,projectFields,actor,setActor,
       setRepairRows(previous=>[...previous,...pending]);
       setHasImported(true);
       setAck(false);
-      setImportFile(null);
       setImportMessage(`已通过 ${added.length} 行，待修改 ${pending.length} 行。确认保存后写入台账。`);
     }catch(e){setError(e.message);}finally{setBusy(false);}
   }
-  function persistProblems(key=storageKey){
-    if(repairRows.length)localStorage.setItem(key,JSON.stringify({project:draft,common,rows:repairRows}));
-    else localStorage.removeItem(key);
+  function writeDraft(key=storageKey,readyRows=rows){
+    localStorage.setItem(key,JSON.stringify({version:2,project:draft,common,readyRows,repairRows,step,addPeople,hasImported,savedAt:new Date().toISOString()}));
+  }
+  function restoreDraft(){
+    if(!stashed)return;
+    setDraft(existing?initialDraft:{expected_unit:'工日',...stashed.project});
+    const recoveredCommon={...initialCommon,...stashed.common};setCommon(recoveredCommon);
+    const recoveredRows=stashed.version===2?stashed.readyRows||[rowWithDefaults(recoveredCommon,true)]:[rowWithDefaults(recoveredCommon,true)];
+    setRows(existing?recoveredRows.filter(row=>!state.entries.some(entry=>entry.project_id===project.id&&entry.id===row.key)):recoveredRows);
+    setRepairRows(stashed.version===2?stashed.repairRows||[]:stashed.rows||[]);
+    setStep(existing?2:stashed.step||1);setAddPeople(existing||!!stashed.addPeople||(!stashed.version&&!!stashed.rows?.length));
+    setHasImported(stashed.version===2?!!stashed.hasImported:!!stashed.rows?.length);
+    setRestored(true);setConfirmRestore(false);
+    setAck(false);setError('');setImportMessage('已恢复上次未保存的内容，请核对后继续。');
   }
   function closeWizard(){
-    try{persistProblems();onClose();}catch{setError('暂存空间不足，请先导出待修改行后再关闭。');}
+    if(readingImages>0){setError('资格证图片仍在读取，请稍后再关闭。');return;}
+    try{if(hasCurrentInput)writeDraft();onClose();}catch{setError('暂存空间不足，当前内容仍保留，请先导出待修改行或保存后再关闭。');}
   }
   function stashProblems(){
-    try{persistProblems();setImportMessage('待修改行已暂存在本浏览器，重新打开本项目可继续。');}
+    try{writeDraft();setImportMessage('内容已暂存在本浏览器，重新打开后可选择恢复。');}
     catch{setError('暂存空间不足，请导出待修改行。');}
   }
   async function exportProblems(){
@@ -173,6 +190,11 @@ export function ProjectWizard({Modal,state,project,projectFields,actor,setActor,
   }
   async function submit(e){
     e.preventDefault();setError('');
+    if(projectCodeIssue){
+      const form=e.currentTarget;setStep(1);
+      requestAnimationFrame(()=>form.elements.namedItem('code')?.focus());
+      return;
+    }
     if(step===1){
       if(!validateDates(e.currentTarget))return;
       if(addPeople){setStep(2);return;}
@@ -183,6 +205,8 @@ export function ProjectWizard({Modal,state,project,projectFields,actor,setActor,
     if(entries.some(row=>!row.person_id&&!row.manual)){setError('请为每条工时选择库内人员或手动填写人员资料');return;}
     if(addPeople&&appendGroups.length&&!ack){setError('请核对申报记录，并确认追加');return;}
     setBusy(true);
+    const savedKey=`hours-import-pending:${api}:${draft.id}`;
+    let stagedPending=false,previousPending=null;
     try{
       const next=structuredClone(state);
       const savedProject={...draft,...(addPeople?{entry_defaults:common}:{})};
@@ -197,7 +221,8 @@ export function ProjectWizard({Modal,state,project,projectFields,actor,setActor,
           if(!details.name||!details.code||!details.company)throw new Error('新增人员的姓名、工号和所属单位必填');
           if(!levels.includes(details.title))throw new Error('请选择新增人员的职称');
           const identity=`${details.company}\u0000${details.code}`;
-          if(state.people.some(p=>p.company===details.company&&p.code===details.code))throw new Error('同单位工号已在库，请在第一列选择已有人员');
+          const duplicatePerson=state.people.find(p=>(p.company||'').trim()===details.company&&p.code.trim()===details.code);
+          if(duplicatePerson)throw new Error(`第 ${rows.indexOf(row)+1} 行${row.sourceRow?`（Excel 第 ${row.sourceRow} 行）`:''}：单位“${details.company}”的工号“${details.code}”已属于“${duplicatePerson.name}”，请在该行选择已有人员。`);
           person=identities.get(identity);
           if(person&&peopleFields.some(([k])=>details[k]&&details[k]!==person[k]))throw new Error('同单位工号的人员资料不一致，请选择已有人员或核对信息');
           if(!person){person={id:recordId(),...details};next.people.push(person);identities.set(identity,person);}
@@ -209,20 +234,44 @@ export function ProjectWizard({Modal,state,project,projectFields,actor,setActor,
         next.entries.push({...row.entry,id:row.key,person_id:person.id,project_id:draft.id,status:'pending',
           duplicate:appendIds.has(identity(row))?'append':'pending'});
       }
-      persistProblems(`hours-import-pending:${api}:${draft.id}`);
+      // Reserve the full recoverable draft before committing any partial import.
+      // On restore, committed row IDs are filtered against the current ledger.
+      if(repairRows.length){
+        try{previousPending=localStorage.getItem(savedKey);writeDraft(savedKey);stagedPending=true;}
+        catch{throw new Error('待修改行暂存失败，本次尚未写入台账。请先导出待修改行，并释放浏览器暂存空间后重试；当前输入仍保留。');}
+      }
+      if(hasCurrentInput&&(!stashed||restored)&&(!stagedPending||savedKey!==storageKey)){
+        try{writeDraft();}catch{/* A best-effort draft must not block an otherwise valid save. */}
+      }
       await onSave(next,actor,`${existing?'补录项目工时':'新增项目'}：${draft.name}，${entries.length} 条申报`);
-      if(storageKey!==`hours-import-pending:${api}:${draft.id}`)localStorage.removeItem(storageKey);
+      if(repairRows.length){try{writeDraft(savedKey,[]);}catch{/* The pre-save full snapshot remains recoverable. */}}
+      try{
+        if(!repairRows.length&&(restored||!stashed||savedKey!==storageKey))localStorage.removeItem(savedKey);
+        if((restored||!stashed)&&(storageKey!==savedKey||!repairRows.length))localStorage.removeItem(storageKey);
+      }catch{/* The business save succeeded; cleanup cannot turn it into a failure. */}
       onClose();
-    }catch(e){setError(e.message);}finally{setBusy(false);}
+    }catch(e){
+      if(stagedPending&&savedKey!==storageKey){
+        try{if(previousPending===null)localStorage.removeItem(savedKey);else localStorage.setItem(savedKey,previousPending);}catch{}
+        if(!stashed||restored){try{writeDraft();}catch{}}
+      }
+      setError(e.message);
+    }finally{setBusy(false);}
   }
   return <Modal title={existing?`${draft.name} · 录入 / Excel导入`:'新增项目'} onClose={()=>{if(!busy)closeWizard();}} explicitClose wide={step===2?'grid':true}><form onSubmit={submit}>
     <div className="modal-body project-wizard">
+      {stashed&&!restored&&<section className="wizard-recovery" aria-label="未保存内容恢复">
+        <div><strong>有上次未保存的内容</strong><span>{stashed.project?.name||'未命名项目'}{stashed.savedAt?` · ${new Date(stashed.savedAt).toLocaleString('zh-CN')}`:''}</span></div>
+        {!confirmRestore?<button type="button" className="btn btn-sm" disabled={busy||readingImages>0} onClick={()=>hasCurrentInput?setConfirmRestore(true):restoreDraft()}>恢复上次内容</button>:<div className="wizard-restore-confirm" role="alert"><p>当前已填写部分内容，恢复将覆盖当前未保存内容。是否继续？</p><button type="button" className="btn btn-sm" onClick={()=>setConfirmRestore(false)}>继续编辑当前内容</button><button type="button" className="btn btn-sm btn-primary" onClick={restoreDraft}>确认覆盖并恢复</button></div>}
+      </section>}
       {!existing&&<ol className="wizard-steps"><li className={step===1?'current':''}>1 项目信息</li><li className={step===2?'current':''}>2 人员工时（可选）</li></ol>}
+      {step===2&&projectCodeIssue&&<div className="error wizard-project-conflict" role="alert"><p>{projectCodeIssue}</p><button type="button" className="btn btn-sm" onClick={()=>setStep(1)}>修改项目编号</button></div>}
+      {step===1&&<div className="project-add-people-option"><label className="checkline"><input className="checkbox checkbox-sm" type="checkbox" checked={addPeople} onChange={e=>setAddPeople(e.target.checked)}/><strong>同时添加人员和工时</strong></label><p className="fine">勾选后，填写项目信息并进入下一步录入人员工时；不勾选则仅保存项目，人员工时可稍后补录。</p></div>}
       {step===1&&<p className="fine">{projectDateHint}</p>}
       {step===1?<><div className="form-grid">{projectFields.map(spec=>spec[2]==='date'
         ? <ProjectDateField key={spec[0]} field={spec[0]} label={spec[1]} value={draft[spec[0]]} issue={dateIssue} onChange={changeProject}/>
-        : <Field key={spec[0]} spec={spec} value={draft} required={!!spec[4]} onChange={changeProject}/>)}</div><label className="checkline"><input className="checkbox checkbox-sm" type="checkbox" checked={addPeople} onChange={e=>setAddPeople(e.target.checked)}/>同时添加人员和工时</label><p className="fine">可仅保存项目，之后从项目行“录入 / 导入”或“录入工时”单独添加。</p></>:<>
-        <div className="excel-suggestion"><div className="import-actions"><a className="btn btn-ghost btn-sm" href={`${api}/template`} download>下载模板</a><label className="btn btn-ghost btn-sm">导入 Excel<input aria-label="导入项目人员工时Excel" type="file" accept=".xlsx" disabled={busy} onChange={e=>{upload(e.target.files[0]);e.target.value='';}} hidden/></label>{importFile&&<button className="btn btn-ghost btn-sm" type="button" disabled={busy} onClick={()=>upload(importFile)}>按公共信息重新解析文件</button>}</div><details className="batch-options"><summary>批量导入的统一设置（可选）</summary>        <fieldset className="common-inputs" disabled={busy}><legend>公共信息 · 统一填一次</legend><div className="form-grid">{workFields.filter(([k])=>k!=='amount').map(spec=><Field key={spec[0]} spec={spec} value={common} onChange={changeCommon}/>)}</div><div className="import-actions"><button className="btn btn-ghost btn-sm" type="button" disabled={!draft.impl_start||!draft.impl_end} onClick={()=>{setCommon(d=>({...d,start:draft.impl_start,end:draft.impl_end}));}}>使用项目实施期</button><span className="fine">需确认各人的实际投入日期相同；个人有差异可在表格填写覆盖。</span></div><details className="form-details"><summary>统一单位、计费依据（可选）</summary><label className="field"><span>新人员的统一所属单位</span><input className="input" list="import-company-options" value={common.company||''} onChange={e=>changeCommon('company',e.target.value)}/><datalist id="import-company-options">{[...new Set(state.people.map(p=>p.company))].map(c=><option key={c} value={c}/>)}</datalist></label>{presets.length>0&&<label className="field"><span>选择本项目已有计费依据</span><select className="select" defaultValue="" onChange={e=>{const entry=e.target.value===''?null:presets[Number(e.target.value)];if(entry){setCommon(c=>({...c,...Object.fromEntries(billingFields.map(([k])=>[k,entry[k]??'']))}));}}}><option value="">请选择依据，不自动套用</option>{presets.map((e,i)=><option key={e.id} value={i}>{state.people.find(p=>p.id===e.person_id)?.name} · {e.grade||'等级待补'} · {e.price??'单价待补'}元/{e.price_unit||'单位待补'} · {e.basis_source}</option>)}</select></label>}<div className="form-grid">{billingFields.map(spec=><Field key={spec[0]} spec={spec} value={common} onChange={changeCommon}/>)}</div><p className="fine">只套用你确认适用的共同依据；各人职称从台账读取，缺失时仍待补。</p></details>{rows.length>0&&<button className="btn btn-ghost btn-sm" type="button" onClick={applyCommon}>补充列表空白项（保留已填值）</button>}</fieldset></details></div>
+        : <Field key={spec[0]} spec={spec} value={draft} required={!!spec[4]} issue={spec[0]==='code'?projectCodeIssue:null} onChange={changeProject}/>)}</div></>:<>
+        <div className="excel-suggestion"><div className="import-actions"><a className="btn btn-ghost btn-sm" href={`${api}/template`} download>下载模板</a><label className="btn btn-ghost btn-sm">导入 Excel<input aria-label="导入项目人员工时Excel" type="file" accept=".xlsx" disabled={busy} onChange={e=>{upload(e.target.files[0]);e.target.value='';}} hidden/></label></div><details className="batch-options"><summary>批量导入的统一设置（可选）</summary>        <fieldset className="common-inputs" disabled={busy}><legend>公共信息 · 统一填一次</legend><div className="form-grid">{workFields.filter(([k])=>k!=='amount').map(spec=><Field key={spec[0]} spec={spec} value={common} onChange={changeCommon}/>)}</div><div className="import-actions"><button className="btn btn-ghost btn-sm" type="button" disabled={!draft.impl_start||!draft.impl_end} onClick={()=>{setCommon(d=>({...d,start:draft.impl_start,end:draft.impl_end}));}}>使用项目实施期</button><span className="fine">需确认各人的实际投入日期相同；个人有差异可在表格填写覆盖。</span></div><details className="form-details"><summary>统一单位、计费依据（可选）</summary><label className="field"><span>新人员的统一所属单位</span><input className="input" list="import-company-options" value={common.company||''} onChange={e=>changeCommon('company',e.target.value)}/><datalist id="import-company-options">{[...new Set(state.people.map(p=>p.company))].map(c=><option key={c} value={c}/>)}</datalist></label>{presets.length>0&&<label className="field"><span>选择本项目已有计费依据</span><select className="select" defaultValue="" onChange={e=>{const entry=e.target.value===''?null:presets[Number(e.target.value)];if(entry){setCommon(c=>({...c,...Object.fromEntries(billingFields.map(([k])=>[k,entry[k]??'']))}));}}}><option value="">请选择依据，不自动套用</option>{presets.map((e,i)=><option key={e.id} value={i}>{state.people.find(p=>p.id===e.person_id)?.name} · {e.grade||'等级待补'} · {e.price??'单价待补'}元/{e.price_unit||'单位待补'} · {e.basis_source}</option>)}</select></label>}<div className="form-grid">{billingFields.map(spec=><Field key={spec[0]} spec={spec} value={common} onChange={changeCommon}/>)}</div><p className="fine">只套用你确认适用的共同依据；各人职称从台账读取，缺失时仍待补。</p></details>{rows.length>0&&<button className="btn btn-ghost btn-sm" type="button" onClick={applyCommon}>补充列表空白项（保留已填值）</button>}</fieldset></details></div>
         {importMessage&&<p className="grid-import-message" role="status">{importMessage}</p>}
         <fieldset className="project-grid-fieldset" disabled={busy||readingImages>0}>
           <section className="import-ready">

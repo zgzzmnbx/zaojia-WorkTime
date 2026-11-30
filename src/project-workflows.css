@@ -1,7 +1,19 @@
 .wizard-steps{display:flex;gap:24px;list-style:none;padding:0 0 16px;margin:0 0 16px;border-bottom:1px solid var(--line);color:var(--muted)}
 .wizard-steps .current{font-weight:650;color:var(--accent)}
+.project-wizard .project-code-error{margin:0;padding:6px 8px;line-height:1.6}
+.wizard-project-conflict .btn{margin-top:8px}
+.wizard-recovery{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--soft)}
+.wizard-recovery>div:first-child{flex:1;display:flex;flex-direction:column;gap:4px;font-size:13px}
+.wizard-recovery>div:first-child>span{font-size:12px;color:var(--muted)}
+.wizard-restore-confirm{flex:0 0 100%;font-size:13px}
+.wizard-restore-confirm p{margin-bottom:10px}.wizard-restore-confirm button+button{margin-left:8px}
 .import-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}
 .project-wizard .form-grid{margin:12px 0}.project-wizard .checkline{margin:16px 0}
+.project-add-people-option{padding:12px 14px;margin:0 0 16px;border:1px solid var(--line);border-radius:10px;background:var(--soft)}
+.project-add-people-option:has(input:checked){border-color:color-mix(in srgb,var(--accent) 40%,var(--line));background:var(--tint)}
+.project-wizard .project-add-people-option .checkline{margin:0;gap:9px}
+.project-add-people-option strong{font-weight:600}
+.project-add-people-option .fine{margin:6px 0 0;padding-left:29px;line-height:1.6}
 .export-review .table-scroll{max-height:320px}
 .export-review>p{margin:12px 0}.export-projects{border:1px solid var(--line);border-radius:8px;padding:8px 12px;max-height:220px;overflow:auto}
 .export-projects .checkline{padding:8px 0}.export-review .table th{position:sticky;top:0;background:var(--paper);z-index:1}

@@ -1,13 +1,15 @@
 """Local application server, atomic shared SQLite state and append-only revisions."""
 import argparse, base64, binascii, csv, io, json, mimetypes, sqlite3, threading, traceback
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 from datetime import datetime, timezone
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit, parse_qs
 from project_io import scoped_report, export_options, import_preview, repair_import_row, export_import_problems, selection_template, refresh_template
 from engine import VERSION, empty_state, validate, analyze, day
-from sample_data import demo_state
+from sample_data import demo_state, investment_demo_state
+from business import SYSTEMS, system_of, system_label
+from project_summary import project_summaries
 from calendar_io import bundled_calendars, calendar_package, calendar_url, fetch_intranet_calendar
 from calendar_sync import calendar_sync_loop
 from record_management import KINDS, remove_record, restore_record, certificate_ids
@@ -33,7 +35,9 @@ def certificate_upload(upload):
 class Conflict(Exception): pass
 
 class Store:
-    def __init__(self,path,demo=False):
+    def __init__(self,path,demo=False,business_system='settlement'):
+        if business_system not in SYSTEMS: raise ValueError('所属系统无效')
+        self.business_system=business_system; self.demo=demo
         self.path=Path(path); self.path.parent.mkdir(parents=True,exist_ok=True)
         with self.connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS current (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER, body TEXT)')
@@ -41,9 +45,23 @@ class Store:
             db.execute('CREATE TABLE IF NOT EXISTS certificates (id TEXT PRIMARY KEY, mime TEXT NOT NULL, name TEXT NOT NULL, body BLOB NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS calendar_sync_status (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)')
             if not db.execute('SELECT 1 FROM current').fetchone():
-                body=dumps(validate(demo_state() if demo else empty_state()))
+                state=(investment_demo_state() if business_system=='investment' else demo_state()) if demo else empty_state()
+                state['business_system']=business_system
+                body=dumps(validate(state))
                 db.execute('INSERT INTO current VALUES (1,0,?)',(body,))
                 db.execute('INSERT INTO history VALUES (0,?,?,?,?)',(stamp(),'系统','创建模拟台账' if demo else '创建空台账',body))
+            else:
+                revision,body=db.execute('SELECT revision,body FROM current').fetchone()
+                state=json.loads(body)
+                if system_of(state)!=business_system: raise ValueError('数据库所属系统与配置不一致')
+                if 'business_system' not in state:
+                    # Keep the original filename, certificates and every historical snapshot.
+                    folder=self.path.parent/'backups'; folder.mkdir(exist_ok=True)
+                    backup=folder/f'{self.path.stem}-before-system-migration-r{revision}-{datetime.now().strftime("%Y%m%d-%H%M%S-%f")}.sqlite3'
+                    with closing(sqlite3.connect(backup)) as target: db.backup(target)
+                    state['business_system']='settlement'; body=dumps(state); revision+=1
+                    db.execute('UPDATE current SET revision=?,body=? WHERE id=1',(revision,body))
+                    db.execute('INSERT INTO history VALUES (?,?,?,?,?)',(revision,stamp(),'系统','原台账归入结算系统（保留业务数据及历史）',body))
     @contextmanager
     def connect(self):
         db=sqlite3.connect(self.path,timeout=10)
@@ -81,6 +99,9 @@ class Store:
             rev,body=db.execute('SELECT revision,body FROM current').fetchone(); state=json.loads(body)
             return dict(schema_version=1,revision=rev,exported_at=stamp(),state=state,certificates=self.certificates_for(db,state))
     def save(self,state,revision,actor,action,restore=False,certificates=None,recovery=False):
+        if system_of(state)!=self.business_system:
+            raise ValueError('台账所属系统不一致，请切换到对应系统；禁止跨系统写入或恢复')
+        state={**state,'business_system':self.business_system}
         validate(state)
         settings = state.get('calendar_update', {})
         if not isinstance(settings, dict) or ('automatic' in settings and type(settings['automatic']) is not bool):
@@ -166,7 +187,16 @@ class Store:
         if not row: raise ValueError('找不到历史版本')
         return json.loads(row[0])
 
+def create_stores(data_dir):
+    data_dir=Path(data_dir)
+    return {('settlement',False):Store(data_dir/'ledger.sqlite3'),
+            ('settlement',True):Store(data_dir/'demo.sqlite3',True),
+            ('investment',False):Store(data_dir/'investment-ledger.sqlite3',business_system='investment'),
+            ('investment',True):Store(data_dir/'investment-demo.sqlite3',True,'investment')}
+
+
 def handler_factory(stores):
+    stores={(('settlement',key) if isinstance(key,bool) else key):value for key,value in stores.items()}
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt,*args): pass
         def respond(self,status,data,content_type='application/json; charset=utf-8',filename=None):
@@ -181,8 +211,11 @@ def handler_factory(stores):
             self.end_headers(); self.wfile.write(content)
         def route(self):
             path=urlsplit(self.path).path
+            business='investment' if path=='/api/investment' or path.startswith('/api/investment/') else 'settlement'
+            if business=='investment': path=path.replace('/api/investment','/api',1)
             demo=path.startswith('/api/demo/')
-            return stores[demo], path.replace('/api/demo/','/api/',1) if demo else path
+            if (business,demo) not in stores: raise ValueError('当前服务未配置此业务系统')
+            return stores[business,demo], path.replace('/api/demo/','/api/',1) if demo else path
         def pdf_report(self,store,projects=None,person=None):
             try:
                 from review_pdf import overview_pdf, review_pdf
@@ -190,7 +223,7 @@ def handler_factory(stores):
                 if exc.name != 'reportlab': raise
                 return self.respond(503,dict(error='当前 Python 环境缺少 ReportLab，安装后可导出 PDF。'))
             revision,state=store.read()
-            demo=store is stores[True]
+            demo=store.demo
             if projects is None:
                 content=overview_pdf(state,revision,demo=demo)
                 filename='personnel-review-summary.pdf'
@@ -213,10 +246,11 @@ def handler_factory(stores):
                 if path=='/project-hours-template.xlsx':
                     template=ROOT/'dist'/'project-hours-template.xlsx'
                     if not template.is_file(): template=ROOT/'public'/'project-hours-template.xlsx'
-                    return self.respond(200,template.read_bytes(),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','project-hours-template.xlsx')
+                    _,state=store.read()
+                    return self.respond(200,selection_template(template.read_bytes(),state),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','project-hours-template.xlsx')
                 if path=='/api/state':
                     rev,state=store.read()
-                    return self.respond(200,dict(revision=rev,state=state,results=analyze(state),history=store.history()))
+                    return self.respond(200,dict(revision=rev,state=state,results=analyze(state),project_summaries=project_summaries(state),history=store.history()))
                 if path=='/api/template':
                     _,state=store.read()
                     template=ROOT/'dist'/'project-hours-template.xlsx'
@@ -246,13 +280,13 @@ def handler_factory(stores):
                     if parse_qs(urlsplit(self.path).query).get('format')==['pdf']:
                         return self.pdf_report(store)
                     _,state=store.read(); buf=io.StringIO(); writer=csv.writer(buf)
-                    writer.writerow(['姓名','单位','工号','容量筛查（模拟）','跨项目','实施期','职称计费','待补项','期间起','期间止','申报工日','常规容量','高负荷参考线','规则版本'])
+                    writer.writerow(['姓名','单位','工号','容量筛查（模拟）','跨项目','实施期','职称计费','待补项','期间起','期间止','申报工日','常规容量','高负荷参考线','规则版本','所属系统'])
                     def safe(v):
                         s=str(v)
                         return "'"+s if s.lstrip().startswith(('=','+','-','@')) or s.startswith(('\t','\r','\n')) else s
                     for r in analyze(state):
                         p=r['person']; w=r['worst'] or {}
-                        writer.writerow([safe(v) for v in [p['name'],p.get('company',''),p['code'],w.get('label','无法判断'),*r['checks'].values(),r['pending_count'],w.get('start',''),w.get('end',''),w.get('demand',''),w.get('c0',''),w.get('c2',''),VERSION]])
+                        writer.writerow([safe(v) for v in [p['name'],p.get('company',''),p['code'],w.get('label','无法判断'),*r['checks'].values(),r['pending_count'],w.get('start',''),w.get('end',''),w.get('demand',''),w.get('c0',''),w.get('c2',''),VERSION,system_label(state)]])
                     return self.respond(200,buf.getvalue().encode('utf-8-sig'),'text/csv; charset=utf-8','expert-hours-review.csv')
                 if path.startswith('/api/'): return self.respond(404,dict(error='不存在的接口'))
                 dist=(ROOT/'dist').resolve()
@@ -311,7 +345,7 @@ def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--port',type=int,default=8791)
     parser.add_argument('--data-dir',type=Path,default=ROOT/'data')
     args=parser.parse_args()
-    stores={False:Store(args.data_dir/'ledger.sqlite3'),True:Store(args.data_dir/'demo.sqlite3',True)}
+    stores=create_stores(args.data_dir)
     server=ThreadingHTTPServer(('127.0.0.1',args.port),handler_factory(stores))
     stop = threading.Event()
     worker = threading.Thread(target=calendar_sync_loop, args=(stores, Conflict, stop), daemon=True)

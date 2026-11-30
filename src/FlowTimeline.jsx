@@ -8,6 +8,7 @@ import CapacityStandards from './CapacityStandards.jsx';
 import {entryNumbers,entryDensity,windowContributions,riskLabels,orderedWindows,riskExplanation,capacityExplanation} from './timelineRisk.js';
 import './flow-timeline.css';
 import {timeAxis} from './timeAxis.js';
+import ClaimBar from './ClaimBar.jsx';
 
 const DAY=86400000,day=s=>Date.parse(s+'T00:00:00Z')/DAY;
 const iso=n=>new Date(n*DAY).toISOString().slice(0,10);
@@ -16,15 +17,7 @@ const num=v=>v==null?'—':Number(v).toLocaleString('zh-CN',{maximumFractionDigi
 const densityNum=v=>v>0&&v<.01?v.toLocaleString('zh-CN',{maximumSignificantDigits:2}):num(v);
 const key=w=>`${w.start}/${w.end}`;
 
-function ClaimNode({data:d}){
-  return <div className={`flow-claim ${d.included?'included':'excluded'} ${d.highlighted?'linked':''}`} data-entry-id={d.entry.id}>
-    <button className={`claim-button nodrag ${d.density?'has-density':''}`} data-density={d.density?.perDay} style={d.density?{'--density-tint':`${4+24*(d.density.perDay/(.5+d.density.perDay))}%`}:undefined} aria-label={`查看${d.name}申报轨迹`} title={`${d.name} · ${d.entry.start}—${d.entry.end} · ${num(d.entry.amount)}${unitLabel(d.entry.unit)}\n${d.densityText}`} onClick={()=>d.onSelect(d.entry.id)} onMouseEnter={()=>d.onHighlight(d.entry.id)} onMouseLeave={()=>d.onHighlight(null)} onFocus={()=>d.onHighlight(d.entry.id)} onBlur={()=>d.onHighlight(null)}>
-      <span className="claim-number">{d.number}</span><span className="flow-claim-dates">{date(d.entry.start)} — {date(d.entry.end)}</span><strong>{num(d.entry.amount)}<small>{unitLabel(d.entry.unit)}</small></strong>
-      {d.density?.perDay>0&&<span className="claim-density-strip" aria-hidden="true" style={{'--density-spacing':`${Math.max(8,Math.min(36,12/d.density.perDay))}px`}}/>}
-    </button>
-    <Handle type="source" position={Position.Right} isConnectable={false} className={d.included?'':'unused-handle'}/>
-  </div>;
-}
+function ClaimNode({data:d}){ return <ClaimBar data={d}/>; }
 
 function LabelNode({data:d}){
   return <button className={`flow-project-label nodrag ${d.included?'included':''}`} onClick={()=>d.onSelect(d.entry.id)} aria-label={`查看项目${d.name}`} title={`${d.name}\n${d.densityText}`}>
@@ -127,7 +120,7 @@ export default function FlowTimeline(props){
   const nodes=[];
   complete.forEach((entry,i)=>{
     const density=entryDensity(entry,rules),densityText=density?`平均密度：${num(density.days)} 工日 ÷ ${density.calendarDays} 个日历天 = ${densityNum(density.perDay)} 工日/天。整条蓝色越深、底部刻纹越密，平均投入越高；底部刻纹仅作疏密示意，不代表实际逐日投入。`:'日期、数量或单位折算依据不足，无法计算平均密度。';
-    const name=projects.find(p=>p.id===entry.project_id)?.name||'项目待补',data={entry,name,density,densityText,number:numbers.get(entry.id),included:included.has(entry.id),highlighted:highlightedId===entry.id||selectedId===entry.id,onSelect,onHighlight:setHighlightedId};
+    const name=projects.find(p=>p.id===entry.project_id)?.name||'项目待补',data={entry,name,density,densityText,number:numbers.get(entry.id),compact:Math.max(3,x(day(entry.end)+1)-x(day(entry.start)))<240,captionLeft:Math.max(left,Math.min(x(day(entry.start)),left+timeWidth-Math.min(320,timeWidth)))-x(day(entry.start)),captionWidth:Math.min(320,timeWidth),captionMinLeft:left-x(day(entry.start)),captionMaxRight:left+timeWidth-x(day(entry.start)),included:included.has(entry.id),highlighted:highlightedId===entry.id||selectedId===entry.id,onSelect,onHighlight:setHighlightedId};
     nodes.push({id:`label-${entry.id}`,type:'label',position:{x:16,y:top+i*rowHeight+(rowHeight-70)/2},data,style:{width:left-26,height:58},selectable:false,focusable:false});
     nodes.push({id:`claim-${entry.id}`,type:'claim',position:{x:x(day(entry.start)),y:top+i*rowHeight+(rowHeight-70)/2+5},data,style:{width:Math.max(3,x(day(entry.end)+1)-x(day(entry.start))),height:42},selectable:false,focusable:false});
   });

@@ -24,6 +24,16 @@
 .flow-project-label small{font-size:10px;color:var(--muted)}
 .flow-project-label.included small{color:var(--accent)}
 .flow-claim{width:100%;height:42px;position:relative;container:flow-claim / inline-size}
+.claim-overflow-caption{position:absolute;top:-28px;height:26px;width:max-content;box-sizing:border-box;display:flex;align-items:center;gap:7px;padding:2px 8px;border:1px solid color-mix(in srgb,var(--accent) 28%,var(--line));border-radius:7px;background:var(--paper);white-space:nowrap;pointer-events:auto;color:var(--ink);cursor:pointer;z-index:2}
+.claim-caption-pointer{position:absolute;left:var(--caption-pointer);bottom:-4px;width:7px;height:7px;transform:translateX(-50%) rotate(45deg);border-right:1px solid color-mix(in srgb,var(--accent) 28%,var(--line));border-bottom:1px solid color-mix(in srgb,var(--accent) 28%,var(--line));background:var(--paper);pointer-events:none}
+.claim-overflow-caption:hover,.claim-overflow-caption:focus-visible,.flow-claim.linked .claim-overflow-caption{border-color:var(--accent);background:var(--tint);outline:0}
+.claim-overflow-caption:hover .claim-caption-pointer,.claim-overflow-caption:focus-visible .claim-caption-pointer,.flow-claim.linked .claim-caption-pointer{background:var(--tint);border-color:var(--accent)}
+.claim-overflow-caption .claim-number{font-size:10px;min-width:19px;height:20px;border-radius:4px;flex-shrink:0;color:var(--accent);background:var(--tint)}
+.claim-overflow-caption .flow-claim-dates{display:inline;font-size:11px}
+.claim-overflow-caption strong{margin-left:5px;font-weight:650;font-size:14px;display:flex;gap:3px;align-items:baseline;flex-shrink:0}
+.claim-overflow-caption strong small{font-weight:400;font-size:11px;color:var(--ink)}
+.flow-claim.excluded .claim-overflow-caption{color:var(--muted)}
+.flow-claim .date-missing{border-style:dashed}
 .claim-button{height:100%;width:100%;display:flex;align-items:center;gap:7px;position:relative;overflow:hidden;white-space:nowrap;padding:0 10px;border:1px solid color-mix(in srgb,var(--accent) 27%,var(--line));border-radius:7px;background:color-mix(in srgb,var(--tint) 80%,var(--paper));color:var(--ink);box-shadow:0 2px 3px #21356605}
 .flow-claim.included .claim-button{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
 .flow-project-label>.claim-density-label{font-size:10px;color:var(--muted);background:var(--soft);border-radius:3px;padding:0 4px;line-height:15px;white-space:nowrap}

@@ -16,6 +16,7 @@ from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, Spacer, 
 
 from engine import VERSION, LABELS, analyze, convert, prepare_entry, review_person
 from project_io import active, scoped_sections
+from business import system_label
 
 
 def register_report_font():
@@ -374,6 +375,7 @@ def report_content(state, project_ids, assessments, person_id=None, *, overview=
             meta = f'项目 {p["code"]} · 实施期 {date_span(p.get("impl_start"), p.get("impl_end"))} · {len(assessments)} 人'
         time_count = sum(bool(flagged_windows(a['full'])) for a in assessments)
         fact = f'{time_count} 人存在全库工时超参考；本项目工时及其他问题分别见下表。'
+    meta = f'{system_label(state)}系统 · {meta}'
     content = [paragraph(title, 22, ACCENT, bold=True, after=11),
                paragraph(subject, 15, bold=True, after=7), paragraph(meta, 9.5, MUTED, after=15),
                overview_card(assessments, fact), Spacer(1, 18)]
