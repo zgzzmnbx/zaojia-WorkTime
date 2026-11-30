@@ -228,6 +228,8 @@ def analyze(state):
 
 def validate(state):
     if not isinstance(state,dict) or state.get('schema_version')!=1: raise ValueError('不支持的备份结构版本')
+    if state.get('business_system', 'settlement') not in ('settlement', 'investment'):
+        raise ValueError('所属系统无效')
     for key in ('projects','people','entries','calendars'):
         if not isinstance(state.get(key),list): raise ValueError(f'{key} 数据格式错误')
     validate_deleted_records(state)
@@ -242,10 +244,25 @@ def validate(state):
         ids=[x.get('id') for x in state[key]]
         if any(not isinstance(x,str) or not x for x in ids) or len(set(ids))!=len(ids): raise ValueError('内部ID缺失或重复')
     for rows,fields in ((state['projects'],('code',)),(state['people'],('company','code'))):
-        keys=[tuple(str(x.get(k,'')).strip() for k in fields) for x in rows]
-        if len(set(keys))!=len(keys): raise ValueError('项目编号或同单位工号重复')
+        seen={}
+        for row in rows:
+            key=tuple(str(row.get(k,'')).strip() for k in fields)
+            if key in seen:
+                previous=seen[key]
+                if fields==('code',):
+                    raise ValueError(f'项目编号“{key[0]}”重复：项目“{previous.get("name", "未命名")}”与“{row.get("name", "未命名")}”使用了同一编号。请修改项目编号；补录工时请使用已有项目的“录入 / 导入”。')
+                raise ValueError(f'人员同单位工号重复：单位“{key[0] or "未填写"}”的工号“{key[1]}”已用于“{previous.get("name", "未命名")}”与“{row.get("name", "未命名")}”。请核对工号，或选择已有人员。')
+            seen[key]=row
         if any(not x.get('name','').strip() or not x.get('code','').strip() for x in rows): raise ValueError('名称与编号必填')
     codes={}
+    for project in state['projects']:
+        if project.get('expected_amount') is not None:
+            if not number(project['expected_amount']) or project['expected_amount'] < 0:
+                raise ValueError('项目预计总工时须为非负有限数，未设置时留空')
+            if project.get('expected_unit') not in ('工日','工时'):
+                raise ValueError('请填写项目预计工时单位')
+        if project.get('expected_unit') not in (None, '', '工日', '工时'):
+            raise ValueError('项目预计工时单位仅支持工日和工时')
     for p in state['people']:
         if not isinstance(p.get('company',''),str): raise ValueError('人员所属单位格式错误')
         code=p['code'].strip(); company=p.get('company','').strip()
@@ -275,6 +292,8 @@ def validate(state):
         if obj.get('submitted_at'): day(obj['submitted_at'])
     pids={x['id'] for x in state['projects']}; people={x['id'] for x in state['people']}; orders=[]
     for e in state['entries']:
+        if 'work_content' in e and (not isinstance(e['work_content'],str) or len(e['work_content'])>2000):
+            raise ValueError('工作内容须为2000字以内文本')
         if e.get('project_id') not in pids or e.get('person_id') not in people: raise ValueError('申报引用不存在的人员或项目')
         for key in ('amount','price','basis_price','recognized_amount'):
             if e.get(key) is not None and (not number(e[key]) or e[key]<0): raise ValueError('数量与单价须为非负有限数')

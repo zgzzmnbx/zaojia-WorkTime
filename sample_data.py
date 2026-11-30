@@ -41,3 +41,32 @@ def demo_state():
     s['entries'][7].update(grade='专家级',price=2200)
     s['calendars']=[dict(year=2026,holidays=[],makeup_days=[],source='模拟日历：仅周一至周五工作，不代表2026年实际放假安排')]
     return s
+
+
+def investment_demo_state():
+    s = empty_state()
+    s['business_system'] = 'investment'
+    s['projects'] = [dict(id=f'invest-p{i}', code=f'TZ-DEMO-{i:02}', name=name,
+        build_start='2026-01-01', build_end='2026-12-31', impl_start='2026-06-01', impl_end='2026-07-31',
+        impl_source='投资审核模拟计划，仅供演示', expected_amount=budget, expected_unit='工日')
+        for i, (name, budget) in enumerate([
+            ('城市道路改造投资审核', 60), ('供水管网更新投资审核', 30), ('公共服务中心投资审核', 40)], 1)]
+    s['people'] = [dict(id=f'invest-u{i}', code=f'TZ{i:03}', name=name, company='示例投资咨询公司',
+        title='高级技术人员', title_permanent=True, title_source='模拟职称资料，仅供演示')
+        for i, name in enumerate(['苏景初', '陆清和', '程知远', '叶书宁'], 1)]
+    rows = [(1, 1, 20, '工日', '道路工程投资估算与工程量核对'),
+            (2, 1, 120, '工时', '设备及材料价格审核'),
+            (3, 1, 10, '工日', '配套管线投资复核'),
+            (1, 2, 18, '工日', '管网工程投资审核'),
+            (4, 2, 16, '工日', '清单工程量与取费复核'),
+            (2, 3, 12, '工日', '建筑安装工程投资审核'),
+            (3, 3, None, '工日', '附属工程资料待补')]
+    for i, (person, project, amount, unit, content) in enumerate(rows, 1):
+        s['entries'].append(dict(id=f'invest-e{i}', person_id=f'invest-u{person}', project_id=f'invest-p{project}',
+            start='2026-06-01', end='2026-06-30', amount=amount, unit=unit, work_content=content,
+            submitted_at='2026-07-02', duplicate='append', status='pending', grade='高级技术人员',
+            price=1600, price_unit='工日', basis_title='高级技术人员', allowed_grade='高级技术人员',
+            basis_price=1600, basis_unit='工日', basis_source='模拟合同，非业务依据',
+            basis_from='2026-01-01', basis_to='2026-12-31'))
+    s['calendars'] = [dict(year=2026, holidays=[], makeup_days=[], source='模拟日历：仅周一至周五工作')]
+    return s

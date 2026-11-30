@@ -1,5 +1,6 @@
 import base64, copy, csv, io, tempfile, unittest
 import json, threading, urllib.request
+from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -10,6 +11,8 @@ from project_io import FIELDS, COMPACT_FIELDS, GRID_FIELDS, DATED_GRID_FIELDS, D
 from server import Store, Conflict, handler_factory
 
 TEMPLATE=Path(__file__).resolve().parents[1]/'public/project-hours-template.xlsx'
+# Preserve the existing column-level regressions for legacy templates.
+selection_template=partial(selection_template,front_system=False)
 
 def filled(rows, formula=False, fields=FIELDS):
     """Populate a disposable copy of the shipped template for integration tests."""
@@ -317,7 +320,7 @@ class WorkflowHttpTests(unittest.TestCase):
                 with urllib.request.urlopen(base+'/api/template') as response:
                     with ZipFile(io.BytesIO(response.read())) as z:
                         actual_main=ET.fromstring(z.read('xl/worksheets/sheet1.xml'))
-                        for ref in ('F2','L2','M2'):
+                        for ref in ('G2','M2','N2'):
                             self.assertEqual(actual_main.find(f'.//s:c[@r="{ref}"]/s:f',NS).text,
                                              demo_main.find(f'.//s:c[@r="{ref}"]/s:f',NS).text)
                         self.assertEqual(ET.tostring(actual_main.find('s:sheetData/s:row',NS)),
